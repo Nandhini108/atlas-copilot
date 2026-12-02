@@ -43,7 +43,16 @@ atlas 0.1.0
 uv run pytest
 uv run ruff check .
 uv run ruff format --check .
+uv run mypy
 ```
+
+Pytest runs with an 80% minimum coverage requirement.
+
+## Domain models
+
+The `atlas_copilot.models` package contains typed `Ticket`, `Document`, `Answer`,
+and `AgentRun` models. Invalid domain values raise specific errors defined in
+`atlas_copilot.errors`.
 
 ## Project layout
 

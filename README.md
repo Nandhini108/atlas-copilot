@@ -161,6 +161,23 @@ unknown billing are charged at the reserved worst-case amount. Telemetry is
 appended to `data/telemetry.jsonl` and deliberately excludes prompts and ticket
 text. All LLM behavior can be tested offline using the scripted fake provider.
 
+## Day 6 React web client
+
+The typed React client lives in `web/` and uses Vite, TypeScript, Tailwind CSS,
+and Vitest. Install Node.js 22.12+ and npm, then run:
+
+```powershell
+Set-Location web
+npm ci
+npm run dev
+```
+
+Run frontend checks with `npm test`, `npm run lint`, and `npm run build`. The
+shared component library is in `web/src/components/ui`; its typed buttons,
+badges, cards, message bubbles, skeletons, empty states, modal, and toast
+provider are composable building blocks. Atlas colour, spacing, typography,
+and surface tokens are defined as Tailwind theme tokens in `web/src/index.css`.
+
 Build and run the container from the repository root:
 
 ```powershell

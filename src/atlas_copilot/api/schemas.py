@@ -2,12 +2,16 @@
 
 from datetime import datetime
 from typing import Literal
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from atlas_copilot.ingestion.schema import CorpusKind, CorpusSource
 
 type SourceName = CorpusSource
+type Severity = Literal["low", "medium", "high", "critical"]
+type TicketCategory = Literal["access", "network", "billing", "bug", "other"]
+type EntityKind = Literal["person", "product", "system", "customer"]
 
 
 def _default_sources() -> list[SourceName]:
@@ -74,3 +78,79 @@ class Health(BaseModel):
 
     status: Literal["ok"]
     version: str
+
+
+class SummaryEntity(BaseModel):
+    """A named person, product, system, or customer in a support ticket."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: EntityKind
+    value: str
+
+    @field_validator("value")
+    @classmethod
+    def require_nonblank_value(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("entity value must not be blank")
+        return value
+
+
+class TicketSummary(BaseModel):
+    """Validated structured summary of a support ticket."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    severity: Severity
+    category: TicketCategory
+    entities: list[SummaryEntity]
+    summary: str
+
+    @field_validator("summary")
+    @classmethod
+    def require_nonblank_summary(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("summary must not be blank")
+        return value
+
+
+class SummarizeIn(BaseModel):
+    """Summarize either a stored ticket/document or supplied text."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    document_id: str | None = Field(default=None, min_length=1, max_length=200)
+    text: str | None = Field(default=None, min_length=10, max_length=8000)
+
+    @model_validator(mode="after")
+    def exactly_one_input(self) -> "SummarizeIn":
+        if (self.document_id is None) == (self.text is None):
+            raise ValueError("send exactly one of document_id or text")
+        return self
+
+
+class SummaryTelemetry(BaseModel):
+    """Cost and latency metadata; intentionally excludes ticket text and prompts."""
+
+    request_id: UUID
+    timestamp: datetime
+    model: str
+    input_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=0)
+    cost_usd: float = Field(ge=0)
+    latency_ms: int = Field(ge=0)
+    attempts: int = Field(ge=0)
+    outcome: Literal[
+        "ok",
+        "invalid_output",
+        "timeout",
+        "budget_exceeded",
+        "provider_error",
+    ]
+
+
+class SummarizeOut(BaseModel):
+    """Structured summary and its per-request telemetry."""
+
+    summary: TicketSummary
+    telemetry: SummaryTelemetry

@@ -142,6 +142,25 @@ the test suite. If an API contract changes, regenerate it with:
 uv run python -c "import json; from pathlib import Path; from atlas_copilot.api.main import app; Path('openapi.json').write_text(json.dumps(app.openapi(), indent=2) + '\n', encoding='utf-8')"
 ```
 
+## Day 5 structured ticket summaries
+
+Configure `ATLAS_LLM_API_KEY` in the ignored `.env` file or deployment
+environment to enable `POST /summarize`. The endpoint accepts exactly one of
+`{"text":"..."}` or `{"document_id":"ticket:..."}` and returns validated
+severity, category, entities, summary, and per-request token/cost telemetry.
+Model credentials are optional at startup; without them the endpoint returns
+503 while the rest of the API remains available.
+
+The configured provider uses the OpenAI-compatible chat-completions API.
+`ATLAS_LLM_BASE_URL` can select another compatible service. The default price settings are for `gpt-4o-mini`; if changing models, set
+`ATLAS_LLM_PRICING_MODEL` to match `ATLAS_LLM_MODEL` and update both price
+settings. Startup rejects mismatched model/pricing labels.
+Calls have a 30-second timeout, at most three schema-correction attempts, a
+per-call cost ceiling, and a process-lifetime budget. Provider failures with
+unknown billing are charged at the reserved worst-case amount. Telemetry is
+appended to `data/telemetry.jsonl` and deliberately excludes prompts and ticket
+text. All LLM behavior can be tested offline using the scripted fake provider.
+
 Build and run the container from the repository root:
 
 ```powershell

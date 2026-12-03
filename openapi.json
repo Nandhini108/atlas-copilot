@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Atlas Copilot API",
-    "description": "Async service for Atlas Copilot ingestion and documents.",
+    "description": "Async service for Atlas Copilot ingestion, documents, and structured ticket summaries.",
     "version": "0.1.0"
   },
   "paths": {
@@ -184,6 +184,56 @@
           }
         }
       }
+    },
+    "/summarize": {
+      "post": {
+        "tags": [
+          "summarization"
+        ],
+        "summary": "Summarize a support ticket",
+        "description": "Return validated ticket fields and persist per-request cost telemetry.",
+        "operationId": "summarize_summarize_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SummarizeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SummarizeOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Document not found"
+          },
+          "422": {
+            "description": "Invalid request or unsupported document"
+          },
+          "429": {
+            "description": "Model cost budget exceeded"
+          },
+          "502": {
+            "description": "Model output could not be validated"
+          },
+          "503": {
+            "description": "Model provider is not configured or unavailable"
+          },
+          "504": {
+            "description": "Model request timed out"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -245,6 +295,15 @@
         ],
         "title": "DocumentOut",
         "description": "Public representation of a normalized corpus record."
+      },
+      "EntityKind": {
+        "type": "string",
+        "enum": [
+          "person",
+          "product",
+          "system",
+          "customer"
+        ]
       },
       "HTTPValidationError": {
         "properties": {
@@ -372,6 +431,15 @@
         ],
         "title": "Page[DocumentOut]"
       },
+      "Severity": {
+        "type": "string",
+        "enum": [
+          "low",
+          "medium",
+          "high",
+          "critical"
+        ]
+      },
       "SourceName": {
         "type": "string",
         "enum": [
@@ -415,6 +483,185 @@
         ],
         "title": "SourceReport",
         "description": "Outcome for a single source in an ingestion request."
+      },
+      "SummarizeIn": {
+        "properties": {
+          "document_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Id"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 8000,
+                "minLength": 10
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "SummarizeIn",
+        "description": "Summarize either a stored ticket/document or supplied text."
+      },
+      "SummarizeOut": {
+        "properties": {
+          "summary": {
+            "$ref": "#/components/schemas/TicketSummary"
+          },
+          "telemetry": {
+            "$ref": "#/components/schemas/SummaryTelemetry"
+          }
+        },
+        "type": "object",
+        "required": [
+          "summary",
+          "telemetry"
+        ],
+        "title": "SummarizeOut",
+        "description": "Structured summary and its per-request telemetry."
+      },
+      "SummaryEntity": {
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/EntityKind"
+          },
+          "value": {
+            "type": "string",
+            "title": "Value"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "value"
+        ],
+        "title": "SummaryEntity",
+        "description": "A named person, product, system, or customer in a support ticket."
+      },
+      "SummaryTelemetry": {
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Request Id"
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Timestamp"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "input_tokens": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Input Tokens"
+          },
+          "output_tokens": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Output Tokens"
+          },
+          "cost_usd": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Cost Usd"
+          },
+          "latency_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Latency Ms"
+          },
+          "attempts": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Attempts"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "invalid_output",
+              "timeout",
+              "budget_exceeded",
+              "provider_error"
+            ],
+            "title": "Outcome"
+          }
+        },
+        "type": "object",
+        "required": [
+          "request_id",
+          "timestamp",
+          "model",
+          "input_tokens",
+          "output_tokens",
+          "cost_usd",
+          "latency_ms",
+          "attempts",
+          "outcome"
+        ],
+        "title": "SummaryTelemetry",
+        "description": "Cost and latency metadata; intentionally excludes ticket text and prompts."
+      },
+      "TicketCategory": {
+        "type": "string",
+        "enum": [
+          "access",
+          "network",
+          "billing",
+          "bug",
+          "other"
+        ]
+      },
+      "TicketSummary": {
+        "properties": {
+          "severity": {
+            "$ref": "#/components/schemas/Severity"
+          },
+          "category": {
+            "$ref": "#/components/schemas/TicketCategory"
+          },
+          "entities": {
+            "items": {
+              "$ref": "#/components/schemas/SummaryEntity"
+            },
+            "type": "array",
+            "title": "Entities"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "severity",
+          "category",
+          "entities",
+          "summary"
+        ],
+        "title": "TicketSummary",
+        "description": "Validated structured summary of a support ticket."
       },
       "ValidationError": {
         "properties": {

@@ -9,10 +9,15 @@ from random import Random
 from typing import Annotated
 
 import httpx
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, status
+from openai import AsyncOpenAI
 
 from atlas_copilot.api.store import DocumentStore
 from atlas_copilot.ingestion.settings import IngestSettings
+from atlas_copilot.llm.client import LLMClient
+from atlas_copilot.llm.openai_compat import OpenAICompatible
+from atlas_copilot.llm.service import Budget
+from atlas_copilot.llm.telemetry import TelemetryWriter
 
 
 def _mock_upstream() -> httpx.MockTransport:
@@ -83,6 +88,33 @@ def get_upstream_semaphore(request: Request) -> asyncio.Semaphore:
     return semaphore
 
 
+def get_llm(request: Request) -> LLMClient:
+    """Get the configured model provider or report missing credentials."""
+    client = request.app.state.llm
+    if not isinstance(client, OpenAICompatible):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="model provider is not configured",
+        )
+    return client
+
+
+def get_budget(request: Request) -> Budget:
+    """Get the process-wide model cost budget."""
+    budget = request.app.state.llm_budget
+    if not isinstance(budget, Budget):
+        raise RuntimeError("application model budget is not initialized")
+    return budget
+
+
+def get_telemetry_writer(request: Request) -> TelemetryWriter:
+    """Get the append-only model telemetry writer."""
+    writer = request.app.state.telemetry_writer
+    if not isinstance(writer, TelemetryWriter):
+        raise RuntimeError("application telemetry writer is not initialized")
+    return writer
+
+
 StoreDep = Annotated[DocumentStore, Depends(get_store)]
 HttpDep = Annotated[httpx.AsyncClient, Depends(get_http)]
 SemaphoreDep = Annotated[asyncio.Semaphore, Depends(get_ingest_semaphore)]
@@ -91,6 +123,9 @@ UpstreamSemaphoreDep = Annotated[
     Depends(get_upstream_semaphore),
 ]
 SettingsDep = Annotated[IngestSettings, Depends(get_settings)]
+LLMDep = Annotated[LLMClient, Depends(get_llm)]
+BudgetDep = Annotated[Budget, Depends(get_budget)]
+TelemetryWriterDep = Annotated[TelemetryWriter, Depends(get_telemetry_writer)]
 
 
 @asynccontextmanager
@@ -98,6 +133,26 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     """Create shared resources once and close network resources at shutdown."""
     settings = get_settings()
     app.state.settings = settings
+    app.state.llm = None
+    app.state.llm_sdk_client = None
+    if settings.llm_api_key is not None:
+        app.state.llm_sdk_client = AsyncOpenAI(
+            api_key=settings.llm_api_key.get_secret_value(),
+            base_url=settings.llm_base_url,
+            timeout=settings.llm_timeout_seconds,
+            max_retries=2,
+        )
+        app.state.llm = OpenAICompatible(
+            app.state.llm_sdk_client,
+            settings.llm_model,
+        )
+    app.state.llm_budget = Budget(
+        cap_usd=settings.llm_budget_cap_usd,
+        max_call_usd=settings.llm_max_call_cost_usd,
+        input_price_per_million_usd=settings.llm_input_price_per_million_usd,
+        output_price_per_million_usd=settings.llm_output_price_per_million_usd,
+    )
+    app.state.telemetry_writer = TelemetryWriter(settings.telemetry_path)
     limits = httpx.Limits(
         max_connections=settings.concurrency,
         max_keepalive_connections=settings.concurrency,
@@ -121,3 +176,5 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         yield
     finally:
         await app.state.http.aclose()
+        if app.state.llm_sdk_client is not None:
+            await app.state.llm_sdk_client.close()

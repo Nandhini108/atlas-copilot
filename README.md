@@ -54,13 +54,113 @@ The `atlas_copilot.models` package contains typed `Ticket`, `Document`, `Answer`
 and `AgentRun` models. Invalid domain values raise specific errors defined in
 `atlas_copilot.errors`.
 
+## Day 3 ingestion
+
+The `atlas_copilot.ingestion` package loads Markdown knowledge articles, CSV
+ticket exports, and paginated ticket API responses. Pydantic validates external
+records at the boundary, existing domain models are preserved, and all accepted
+items are normalized to `CorpusRecord`.
+
+The asynchronous FastAPI service is available at
+`atlas_copilot.api.main:app`. It exposes `/health`, `/ingest`, `/documents`, and
+the generated OpenAPI document at `/openapi.json`; interactive API docs are at
+`/docs`.
+
+Install the ingestion dependencies and prepare local configuration:
+
+```powershell
+uv sync
+Copy-Item .env.example .env
+```
+
+Set `ATLAS_API_BASE_URL` and, when required by the service,
+`ATLAS_API_TOKEN` in `.env` or the process environment. `.env` is ignored by
+Git; never commit real tokens. Configuration values include API timeout,
+retry count, and maximum accepted reject rate.
+
+Example:
+
+```python
+from pathlib import Path
+
+from atlas_copilot.ingestion import ApiSource, CsvSource, MarkdownSource, run
+from atlas_copilot.ingestion.settings import IngestSettings, create_api_client
+
+settings = IngestSettings()
+with create_api_client(settings) as client:
+    report = run(
+        [
+            MarkdownSource(Path("data/kb")),
+            CsvSource(Path("data/tickets.csv")),
+            ApiSource(client, tries=settings.api_retries + 1),
+        ],
+        Path("data/corpus"),
+        settings=settings,
+    )
+```
+
+The run writes `report.json` and `rejects.jsonl` for diagnostics, and writes
+`corpus.jsonl` only when the API pagination completed and the reject-rate gate
+passed. The report's `publishable` flag must be true before downstream use; a
+failed run removes any stale corpus file at the output path. Invalid records are
+logged and recorded without echoing their contents; transient API failures use
+bounded retries and `Retry-After`, while other HTTP client errors fail
+immediately. A partial API run reports its failed page and does not publish the
+corpus.
+
+## Day 4 API service
+
+Start the API locally:
+
+```powershell
+uv run uvicorn atlas_copilot.api.main:app --reload
+```
+
+Open `http://127.0.0.1:8000/docs` for the interactive API documentation, or
+check health with `Invoke-RestMethod http://127.0.0.1:8000/health`. Trigger the
+configured Markdown, CSV, and mock REST sources with:
+
+```powershell
+Invoke-RestMethod -Method Post `
+  -Uri http://127.0.0.1:8000/ingest `
+  -ContentType 'application/json' `
+  -Body '{"sources":["markdown","csv","api"],"api_items":30}'
+```
+
+The source paths are server-side settings (`ATLAS_MARKDOWN_PATH` and
+`ATLAS_CSV_PATH`); clients do not submit filesystem paths or tokens. The mock
+upstream returns ticket records from `/items/{id}`, includes a retryable 429,
+and deliberately returns one malformed ticket. The API uses a shared async
+HTTP client, bounded ingestion and upstream concurrency, and publishes accepted
+records in its in-memory document store. The store resets when the process
+restarts.
+
+The committed `openapi.json` is checked against FastAPI's generated schema in
+the test suite. If an API contract changes, regenerate it with:
+
+```powershell
+uv run python -c "import json; from pathlib import Path; from atlas_copilot.api.main import app; Path('openapi.json').write_text(json.dumps(app.openapi(), indent=2) + '\n', encoding='utf-8')"
+```
+
+Build and run the container from the repository root:
+
+```powershell
+docker build -t atlas-copilot-api:day4 .
+docker run --rm -p 8000:8000 -v "${PWD}/data:/app/data" atlas-copilot-api:day4
+```
+
+In another terminal, confirm `http://127.0.0.1:8000/health` responds. The data
+directory is excluded from the image; mount it only when the container needs
+the local Markdown and CSV sources. Keep `.env` out of the image and pass any
+runtime secrets through your deployment environment.
+
 ## Project layout
 
 ```text
 atlas-copilot/
 ├── src/atlas_copilot/
 │   ├── api/         # HTTP API and application endpoints
-│   ├── ingestion/   # Ticket and document ingestion
+│   ├── ingestion/   # Markdown, CSV, and REST ingestion pipeline
 │   ├── models/      # Typed domain and data models
 │   ├── agents/      # Agent implementations and orchestration
 │   └── cli.py       # Command-line entrypoint
